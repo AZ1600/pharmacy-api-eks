@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.main import app
+from app.services.drug_service import IdempotencyConflictError
 
 
 class TestAuthenticatedRoutes(
@@ -339,6 +340,50 @@ class TestAuthenticatedRoutes(
             kwargs["user_id"],
             "user-123",
         )
+
+    def post_drug(self, **headers):
+        return self.client.post(
+            "/drugs",
+            headers={
+                **self.auth_headers(self.create_token()),
+                **headers,
+            },
+            json={
+                "drug_name": "Amoxicillin",
+                "batch_number": "AMX-001",
+                "quantity": 50,
+                "reorder_level": 10,
+                "expiry_date": "2027-12-31",
+            },
+        )
+
+    @patch("app.api.routes.create_drug_service")
+    def test_idempotency_key_is_passed_to_service(
+        self,
+        mock_create_drug,
+    ):
+        mock_create_drug.return_value = {}
+
+        self.post_drug(**{"Idempotency-Key": "retry-1"})
+
+        self.assertEqual(
+            mock_create_drug.call_args.kwargs["idempotency_key"],
+            "retry-1",
+        )
+
+    @patch(
+        "app.api.routes.create_drug_service",
+        side_effect=IdempotencyConflictError,
+    )
+    def test_conflicting_idempotency_key_returns_422(
+        self,
+        _,
+    ):
+        response = self.post_drug(
+            **{"Idempotency-Key": "retry-1"}
+        )
+
+        self.assertEqual(response.status_code, 422)
 
 
 if __name__ == "__main__":

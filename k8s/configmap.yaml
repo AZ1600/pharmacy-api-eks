@@ -6,7 +6,6 @@ metadata:
 
 data:
   TABLE_NAME: pharmacy-api-drugs
-  EVENT_BUS_NAME: default
 
   # OIDC / Cognito configuration.
   #
