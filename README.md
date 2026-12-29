@@ -9,7 +9,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-Python-green)
 ![Cognito](https://img.shields.io/badge/Amazon-Cognito-purple)
 
-A cloud-native FastAPI workload engineered for Amazon EKS with hardened containers, Amazon Cognito authentication, EKS Pod Identity, DynamoDB persistence, EventBridge publishing, Kubernetes resilience controls, software supply-chain security checks, and GitHub Actions CI/CD using AWS OIDC.
+A cloud-native FastAPI workload engineered for Amazon EKS with hardened containers, Amazon Cognito authentication, EKS Pod Identity, DynamoDB persistence, reliable EventBridge events through DynamoDB Streams, Kubernetes resilience controls, software supply-chain security checks, and GitHub Actions CI/CD using AWS OIDC.
 
 **AWS Region:** `eu-west-2`
 
@@ -33,11 +33,14 @@ FastAPI
    ▼
 Protected API
    │
-   ├── DynamoDB
-   │     └── pharmacy-api-drugs
-   │
-   └── EventBridge
-         └── DrugCreated
+   └── DynamoDB
+         └── pharmacy-api-drugs
+               │
+               │ DynamoDB Streams
+               ▼
+             Lambda publisher
+               ├── EventBridge (DrugCreated)
+               └── SQS queue for failed events
 
 
 Amazon EKS
@@ -93,7 +96,8 @@ GitHub Actions
 - tenant-aware identity extraction
 - role extraction from Cognito groups
 - DynamoDB persistence
-- EventBridge publishing
+- EventBridge publishing through DynamoDB Streams
+- safe request retries with an idempotency key
 - automated Python tests
 - Kubernetes schema validation with kubeconform
 - YAML linting
@@ -234,12 +238,14 @@ JWT validation
         ↓
 tenant + subject extraction
         ↓
-DynamoDB persistence
+DynamoDB persistence → 200 response
         ↓
-EventBridge event
+DynamoDB Streams → Lambda → EventBridge event
 ```
 
 ![Cognito authenticated drug creation](docs/cognito-drug-create.png)
+
+Send an `Idempotency-Key` header, such as a UUID, to make retries safe. Repeating a request with the same key returns the original record instead of creating a second one. Reusing a key with different details returns `422`. Without the header, every request creates a new record.
 
 The API does not accept caller-supplied identity fields. `tenant_id` and `created_by` are derived from the validated token.
 
@@ -296,6 +302,7 @@ The public `GET /health` endpoint intentionally remains unauthenticated so Kuber
 curl -X POST http://127.0.0.1:8000/drugs \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -d '{
     "drug_name": "Amoxicillin",
     "batch_number": "COGNITO-EVIDENCE-001",
@@ -371,7 +378,7 @@ EKS Pod Identity
         ↓
 IAM Role
         ↓
-DynamoDB / EventBridge
+DynamoDB
 ```
 
 This creates two distinct security boundaries:
@@ -411,7 +418,7 @@ pharmacy-api-drugs
 events:PutEvents
 ```
 
-Scoped to the configured event bus.
+Granted only to the Lambda publisher, scoped to the configured event bus. The API has no EventBridge access.
 
 The repository also includes a separate GitHub Actions deployment policy and OIDC trust policy. The deployment identity is restricted to the Pharmacy API repository, `main` branch, the Pharmacy ECR repository, and the target EKS cluster.
 
@@ -451,16 +458,42 @@ created_by
 
 # EventBridge
 
-Successful drug creation publishes:
+The API used to save the record and then publish the event itself. If publishing failed, the caller received an error for a record that had been saved, and retrying created a duplicate. The API now only writes to DynamoDB, and the stack in [`infra/drug-events`](infra/drug-events/template.yaml) publishes the event from the table's stream.
+
+Each new record publishes:
 
 ```text
 Source:     pharmacy-api
 DetailType: DrugCreated
 ```
 
-The event bus is configured with `EVENT_BUS_NAME`.
+Failed events are retried up to 10 times. After that, the batch position is sent to an SQS queue and a CloudWatch alarm fires. The queue holds the stream position rather than the drug record, so the record has to be replayed from the table.
 
-The application checks `FailedEntryCount` and raises an error if EventBridge reports a failed entry.
+Events can be delivered more than once. Consumers should use the drug `id` to ignore repeats.
+
+## Deploy the events stack
+
+Deploy this before the API version that no longer publishes events, otherwise new drugs will not produce events. During the changeover, some events may be delivered twice.
+
+```bash
+aws dynamodb update-table \
+  --table-name pharmacy-api-drugs \
+  --stream-specification StreamEnabled=true,StreamViewType=NEW_IMAGE
+
+STREAM_ARN="$(aws dynamodb describe-table \
+  --table-name pharmacy-api-drugs \
+  --query Table.LatestStreamArn \
+  --output text)"
+
+sam deploy \
+  --template-file infra/drug-events/template.yaml \
+  --stack-name pharmacy-drug-events \
+  --resolve-s3 \
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides "DrugsTableStreamArn=${STREAM_ARN}"
+```
+
+This stack has unit tests and passes `cfn-lint`, but it has not yet been verified in a live AWS account.
 
 ---
 
@@ -481,8 +514,10 @@ Current application test coverage includes:
 - `/auth/me`
 - identity propagation into the service layer
 - DynamoDB record creation
-- EventBridge success handling
-- EventBridge failure handling
+- retries with an idempotency key
+- idempotency key reuse with different details
+- event publishing from stream records
+- partial event publishing failures
 
 Run the unit tests without AWS deployment:
 
@@ -501,7 +536,7 @@ pull_request
 push to main
 ```
 
-The CI workflow validates four areas.
+The CI workflow validates five areas.
 
 ## Python Tests
 
@@ -713,7 +748,6 @@ export OIDC_CLIENT_ID="<app-client-id>"
 
 export AWS_DEFAULT_REGION="eu-west-2"
 export TABLE_NAME="pharmacy-api-drugs"
-export EVENT_BUS_NAME="default"
 ```
 
 Start the API:
@@ -828,6 +862,12 @@ This provides deterministic deployment and stronger traceability between source 
 ├── eks/
 │   └── cluster.yaml
 │
+├── infra/
+│   └── drug-events/
+│       ├── src/
+│       │   └── publisher.py
+│       └── template.yaml
+│
 ├── iam/
 │   ├── github-actions-deploy-policy.json
 │   ├── github-actions-trust.json
@@ -846,6 +886,7 @@ This provides deterministic deployment and stronger traceability between source 
 ├── tests/
 │   ├── test_auth.py
 │   ├── test_drug_service.py
+│   ├── test_event_publisher.py
 │   └── test_routes.py
 │
 ├── .dockerignore
@@ -955,6 +996,7 @@ Current production concerns include:
 - role values are application-defined strings
 - DynamoDB tenant isolation is application-level rather than enforced through the table key design
 - the EventBridge bus currently uses the AWS default event bus
+- the events stack has not yet been verified in a live AWS account
 - the ingress manifest requires a compatible ingress controller
 - full external production ingress is not configured
 - Cognito infrastructure is not yet provisioned through Infrastructure as Code
@@ -973,7 +1015,6 @@ Potential future iterations include:
 - Cognito infrastructure through Terraform or CloudFormation
 - DynamoDB tenant-aware partition keys
 - dedicated EventBridge event bus
-- EventBridge retry and DLQ handling
 - Horizontal Pod Autoscaling
 - AWS Load Balancer Controller
 - Prometheus metrics

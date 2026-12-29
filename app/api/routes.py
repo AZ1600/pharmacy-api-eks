@@ -1,6 +1,8 @@
 from fastapi import (
     APIRouter,
     Depends,
+    Header,
+    HTTPException,
 )
 
 from app.core.security import (
@@ -9,6 +11,7 @@ from app.core.security import (
 )
 from app.models.drug import DrugRequest
 from app.services.drug_service import (
+    IdempotencyConflictError,
     create_drug_service,
 )
 
@@ -36,9 +39,24 @@ def create_drug(
     principal: Principal = Depends(
         get_current_principal
     ),
+    idempotency_key: str | None = Header(
+        default=None,
+        min_length=1,
+        max_length=255,
+    ),
 ):
-    return create_drug_service(
-        drug,
-        tenant_id=principal.tenant_id,
-        user_id=principal.user_id,
-    )
+    try:
+        return create_drug_service(
+            drug,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+    except IdempotencyConflictError as error:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "This Idempotency-Key was already used "
+                "with different drug details."
+            ),
+        ) from error

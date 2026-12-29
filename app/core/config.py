@@ -17,11 +17,6 @@ class Settings:
         "",
     )
 
-    EVENT_BUS_NAME = os.getenv(
-        "EVENT_BUS_NAME",
-        "default",
-    )
-
     # OIDC / JWT authentication
     OIDC_ISSUER = os.getenv(
         "OIDC_ISSUER",

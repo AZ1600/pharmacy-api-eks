@@ -15,9 +15,3 @@ sqs = boto3.client(
     "sqs",
     region_name=settings.AWS_REGION
 )
-
-# EventBridge client (for events / scheduling / triggers)
-events = boto3.client(
-    "events",
-    region_name=settings.AWS_REGION
-)

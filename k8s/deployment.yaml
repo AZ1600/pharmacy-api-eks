@@ -62,12 +62,6 @@ spec:
                   name: pharmacy-api-config
                   key: TABLE_NAME
 
-            - name: EVENT_BUS_NAME
-              valueFrom:
-                configMapKeyRef:
-                  name: pharmacy-api-config
-                  key: EVENT_BUS_NAME
-
             - name: OIDC_ISSUER
               valueFrom:
                 configMapKeyRef:

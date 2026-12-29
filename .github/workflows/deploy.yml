@@ -114,7 +114,6 @@ jobs:
           kubectl create configmap pharmacy-api-config \
             --namespace "${K8S_NAMESPACE}" \
             --from-literal=TABLE_NAME=pharmacy-api-drugs \
-            --from-literal=EVENT_BUS_NAME=default \
             --from-literal=OIDC_ISSUER="${OIDC_ISSUER}" \
             --from-literal=OIDC_CLIENT_ID="${OIDC_CLIENT_ID}" \
             --from-literal=OIDC_TENANT_CLAIM=custom:tenant_id \

@@ -9,14 +9,6 @@
         "dynamodb:PutItem"
       ],
       "Resource": "arn:aws:dynamodb:eu-west-2:808101329332:table/pharmacy-api-drugs"
-    },
-    {
-      "Sid": "PublishDrugEvents",
-      "Effect": "Allow",
-      "Action": [
-        "events:PutEvents"
-      ],
-      "Resource": "arn:aws:events:eu-west-2:808101329332:event-bus/default"
     }
   ]
 }

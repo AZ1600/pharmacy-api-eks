@@ -1,0 +1,88 @@
+---
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Publishes DrugCreated events from the pharmacy drugs table stream.
+
+Parameters:
+  DrugsTableStreamArn:
+    Type: String
+    Description: Stream ARN of the drugs table (NEW_IMAGE view).
+    AllowedPattern: "^arn:aws[a-z-]*:dynamodb:.+:table/.+/stream/.+$"
+  EventBusName:
+    Type: String
+    Default: default
+
+Resources:
+  PublisherFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.13
+      Handler: publisher.handler
+      CodeUri: src/
+      Timeout: 15
+      MemorySize: 128
+      LoggingConfig:
+        LogGroup: !Ref PublisherLogs
+      Environment:
+        Variables:
+          EVENT_BUS_NAME: !Ref EventBusName
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${EventBusName}"
+      Events:
+        DrugCreated:
+          Type: DynamoDB
+          Properties:
+            Stream: !Ref DrugsTableStreamArn
+            # Also picks up records written before this stack existed,
+            # as long as they are still in the stream (24 hours).
+            StartingPosition: TRIM_HORIZON
+            BatchSize: 10
+            MaximumRetryAttempts: 10
+            BisectBatchOnFunctionError: true
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName": ["INSERT"]}'
+            DestinationConfig:
+              OnFailure:
+                Type: SQS
+                Destination: !GetAtt FailedEventsQueue.Arn
+
+  PublisherLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+  # Holds the stream position of a failed batch, not the drug itself.
+  # The record must be replayed from the table or the stream.
+  FailedEventsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  FailedEventsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A DrugCreated event could not be published after retries.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt FailedEventsQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  PublisherFunctionName:
+    Value: !Ref PublisherFunction
+  FailedEventsQueueUrl:
+    Value: !Ref FailedEventsQueue
